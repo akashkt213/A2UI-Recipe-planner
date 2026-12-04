@@ -1,0 +1,45 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #1d1b20;
+  background: #f6f5f8;
+}
+
+body {
+  margin: 0;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  gap: 24px;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+h1 {
+  margin-top: 0;
+}
+
+aside {
+  border-left: 1px solid #ddd;
+  padding-left: 24px;
+}
+
+aside h2 {
+  font-size: 1rem;
+  margin-top: 0;
+}
+
+pre {
+  background: #1d1b20;
+  color: #e6e1e5;
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.muted {
+  color: #79747e;
+}
