@@ -15,7 +15,10 @@ export default function App() {
   // Show actions on screen so you can see exactly what would go to the agent.
   const [actions, setActions] = useState<ActionPayload[]>([]);
   useEffect(() => {
-    const off = onAction(a => setActions(prev => [a, ...prev]));
+    const off = onAction(a => {
+      setActions(prev => [a, ...prev])
+      sendToAgent({message:{version:'1.0',action:a}}).catch((err)=>console.log("Error:",err))
+    });
     return () => {
       off();
     };
