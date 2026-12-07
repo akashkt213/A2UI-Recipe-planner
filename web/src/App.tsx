@@ -2,13 +2,14 @@ import {useEffect, useState} from 'react';
 import {MarkdownContext} from '@a2ui/react';
 import {renderMarkdown} from '@a2ui/markdown-it';
 import type {ActionPayload} from '@a2ui/web_core/v1_0';
-import {processor, onAction} from './a2ui';
-import {sampleMessages} from './messages';
+import {onAction} from './a2ui';
+import {sendToAgent} from './agent';
 import {Surfaces} from './Surfaces';
 
-// STEP 1: feed the hand-written messages straight into the processor.
-// (Module level, so React StrictMode's double-render doesn't feed them twice.)
-processor.processMessages(sampleMessages);
+// STEP 2: ask the server for the UI once, when the app loads.
+// (Module level, not in useEffect: React StrictMode runs effects twice in dev,
+// which would create the same surface twice.)
+sendToAgent({prompt: 'hello'}).catch(err => console.error('request failed:', err));
 
 export default function App() {
   // Show actions on screen so you can see exactly what would go to the agent.
