@@ -1,3 +1,5 @@
+import type { Recipe } from "./ui";
+
 // STEP 3.3: fake recipe details, keyed by recipe id.
 // In Step 5 the model will generate these instead.
 
@@ -42,4 +44,17 @@ const recipes = new Map<string, RecipeDetail>([
 // the browser sent. Anything that isn't a known string id → undefined.
 export function findRecipe(id: unknown): RecipeDetail | undefined {
   return typeof id === "string" ? recipes.get(id) : undefined;
+}
+
+// STEP 4.5: the recipes the model suggested, keyed by id. The card's button
+// only sends an id back, so the server remembers what each id was — Step 5
+// will use this to ask the model for that dish's details.
+const suggestions = new Map<string, Recipe>();
+
+export function rememberSuggestions(recipes: Recipe[]): void {
+  for (const r of recipes) suggestions.set(r.id, r);
+}
+
+export function findSuggestion(id: unknown): Recipe | undefined {
+  return typeof id === "string" ? suggestions.get(id) : undefined;
 }

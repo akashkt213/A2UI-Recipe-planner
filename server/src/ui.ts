@@ -2,98 +2,7 @@ import { basicCatalog } from "@a2ui/web_core/v1_0";
 import type { AgentToRendererMessage } from "@a2ui/web_core/v1_0";
 import type { RecipeDetail } from "./recipes";
 
-const SURFACE = "recipe-card";
 export type Recipe = { id: string; title: string; time: string; summary: string };
-
-export function recipeCardMessages(recipe: Recipe): AgentToRendererMessage[] {
-  return [
-    {
-      version: "1.0" as const,
-      createSurface: { surfaceId: SURFACE, catalogId: basicCatalog.id },
-    },
-
-    // 2 ── The components. Note: no nesting! Each component has an `id`, and
-    //      containers point at children by id. Exactly one must be `root`.
-    //
-    //      root (Card)
-    //       └─ body (Column)
-    //           ├─ title    (Text, bound to /recipe/title)
-    //           ├─ meta     (Text, bound to /recipe/time)
-    //           ├─ summary  (Text, bound to /recipe/summary)
-    //           └─ open_btn (Button) ── open_label (Text)
-    {
-      version: "1.0" as const,
-      updateComponents: {
-        surfaceId: SURFACE,
-        components: [
-          { id: "root", component: "Card", child: "body" },
-          {
-            id: "body",
-            component: "Column",
-            children: ["heading", "title", "meta", "summary", "open_btn"],
-          },
-
-          // A literal string. Text supports Markdown, so "###" makes a heading.
-          { id: "heading", component: "Text", text: "### Today's pick" },
-
-          // Bound values: {"@path": "/json/pointer"} reads from the data model.
-          {
-            id: "title",
-            component: "Text",
-            text: { "@path": "/recipe/title" },
-          },
-          {
-            id: "meta",
-            component: "Text",
-            variant: "caption",
-            text: { "@path": "/recipe/time" },
-          },
-          {
-            id: "summary",
-            component: "Text",
-            text: { "@path": "/recipe/summary" },
-          },
-
-          // A Button has ONE child (its label) and an action.
-          // When clicked, the renderer sends an `action` named "open_recipe" to
-          // the agent. `context` values are resolved from the data model at
-          // click time — so the agent receives the actual title, not the path.
-          {
-            id: "open_btn",
-            component: "Button",
-            variant: "primary",
-            child: "open_label",
-            action: {
-              event: {
-                name: "open_recipe",
-                context: {
-                  recipeId: { "@path": "/recipe/id" },
-                  title: { "@path": "/recipe/title" },
-                },
-              },
-            },
-          },
-          { id: "open_label", component: "Text", text: "Show recipe" },
-        ],
-      },
-    },
-
-    // 3 ── The data. Components above never contain the data themselves; they
-    //      point into this JSON. Change the data → the UI updates, no new components.
-    {
-      version: "1.0" as const,
-      updateDataModel: {
-        surfaceId: SURFACE,
-        path: "/",
-        // The recipe comes from the caller (later: from the model).
-        // `{ recipe }` is shorthand for `{ recipe: recipe }`, so the data
-        // model becomes { recipe: { id, title, time, summary } } and the
-        // "/recipe/..." paths above point into it.
-        value: { recipe },
-      },
-    },
-  ];
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STEP 3.4 — The detail surface, sent in reply to an "open_recipe" action.
@@ -195,6 +104,105 @@ export function recipeDetailMessages(detail: RecipeDetail): AgentToRendererMessa
           },
         },
       },
+    },
+  ];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STEP 4.4 — The results surface: a skeleton now, the recipes later.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const RESULTS_SURFACE = "results";
+
+// The SKELETON, sent the moment a prompt arrives (before the model is asked).
+// Everything except the recipes: the user sees "Thinking…" right away.
+export function resultsMessages(query: string): AgentToRendererMessage[] {
+  const surfaceId = RESULTS_SURFACE;
+
+  return [
+    { version: "1.0", createSurface: { surfaceId, catalogId: basicCatalog.id } },
+
+    // DATA FIRST, then components. In Step 3 a button could appear before
+    // its data existed (and send recipeId: undefined). Sending the data model
+    // first means every component has its data the moment it renders.
+    {
+      version: "1.0",
+      updateDataModel: {
+        surfaceId,
+        path: "/",
+        value: { query: `### Ideas for: ${query}`, status: "Thinking…", recipes: [] },
+      },
+    },
+
+    // root (Column)
+    //  ├─ heading (Text, bound to /query)
+    //  ├─ status  (Text, bound to /status)
+    //  └─ list    (List) ── repeats `recipe_card` once per item in /recipes
+    //       recipe_card (Card) → recipe_body (Column)
+    //          ├─ recipe_title    (Text  @path "title")   ← relative paths:
+    //          ├─ recipe_meta     (Text  @path "time")      "this item's …"
+    //          ├─ recipe_summary  (Text  @path "summary")
+    //          └─ recipe_btn      (Button → open_recipe) ── recipe_btn_label
+    {
+      version: "1.0",
+      updateComponents: {
+        surfaceId,
+        components: [
+          { id: "root", component: "Column", children: ["heading", "status", "list"] },
+          { id: "heading", component: "Text", text: { "@path": "/query" } },
+          { id: "status", component: "Text", variant: "caption", text: { "@path": "/status" } },
+
+          // A TEMPLATE instead of a list of ids. `path` is a plain string
+          // (not {"@path": …}): "repeat recipe_card for each item in /recipes".
+          // With [] it renders nothing; when /recipes fills in, cards appear.
+          {
+            id: "list",
+            component: "List",
+            children: { path: "/recipes", componentId: "recipe_card" },
+          },
+
+          // ── The template: defined ONCE, rendered once per recipe ─────────
+          { id: "recipe_card", component: "Card", child: "recipe_body" },
+          {
+            id: "recipe_body",
+            component: "Column",
+            children: ["recipe_title", "recipe_meta", "recipe_summary", "recipe_btn"],
+          },
+          // No leading "/" → relative to the CURRENT ITEM, so each card reads
+          // its own recipe's title/time/summary.
+          { id: "recipe_title", component: "Text", text: { "@path": "title" } },
+          { id: "recipe_meta", component: "Text", variant: "caption", text: { "@path": "time" } },
+          { id: "recipe_summary", component: "Text", text: { "@path": "summary" } },
+          {
+            id: "recipe_btn",
+            component: "Button",
+            variant: "primary",
+            child: "recipe_btn_label",
+            // Each card's button sends ITS recipe's id.
+            action: { event: { name: "open_recipe", context: { recipeId: { "@path": "id" } } } },
+          },
+          { id: "recipe_btn_label", component: "Text", text: "Show recipe" },
+        ],
+      },
+    },
+  ];
+}
+
+// The SECOND batch, sent after the model answers: DATA ONLY, no components.
+// The template above already knows how to draw each recipe.
+export function resultsDataMessages(recipes: Recipe[]): AgentToRendererMessage[] {
+  return [
+    { version: "1.0", updateDataModel: { surfaceId: RESULTS_SURFACE, path: "/recipes", value: recipes } },
+    { version: "1.0", updateDataModel: { surfaceId: RESULTS_SURFACE, path: "/status", value: "" } },
+  ];
+}
+
+// If the model fails: replace "Thinking…" with the error (data only again).
+export function resultsErrorMessages(message: string): AgentToRendererMessage[] {
+  return [
+    {
+      version: "1.0",
+      updateDataModel: { surfaceId: RESULTS_SURFACE, path: "/status", value: `⚠️ ${message}` },
     },
   ];
 }

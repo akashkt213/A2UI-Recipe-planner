@@ -40,6 +40,35 @@ pre {
   overflow-x: auto;
 }
 
+.prompt {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.prompt input {
+  flex: 1;
+  padding: 10px 12px;
+  font: inherit;
+  border: 1px solid #cac4d0;
+  border-radius: 8px;
+}
+
+.prompt button {
+  padding: 10px 18px;
+  font: inherit;
+  border: none;
+  border-radius: 8px;
+  background: #0b57d0;
+  color: white;
+  cursor: pointer;
+}
+
+.prompt button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .muted {
   color: #79747e;
 }

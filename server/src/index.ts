@@ -1,44 +1,52 @@
 import { Hono, type Context } from "hono";
 import { serve } from "@hono/node-server";
-import { streamSSE } from "hono/streaming";
+import { streamSSE, type SSEStreamingApi } from "hono/streaming";
 import { validatePayload } from "@a2ui/agent";
 import {
   basicCatalog,
   RendererToAgentMessageSchema,
   type AgentToRendererMessage,
 } from "@a2ui/web_core/v1_0";
-import { recipeCardMessages, recipeDetailMessages, detailSurfaceId, type Recipe } from "./ui";
-import { findRecipe } from "./recipes";
-
-// STEP 2: a fixed recipe. In Step 4 the model will produce this.
-const sampleRecipe: Recipe = {
-  id: "chicken-curry",
-  title: "Chicken Curry",
-  time: "20 min · non-vegetarian",
-  summary: "A hearty, spiced curry using chicken.",
-};
+import {
+  recipeDetailMessages,
+  detailSurfaceId,
+  resultsMessages,
+  resultsDataMessages,
+  resultsErrorMessages,
+  RESULTS_SURFACE,
+} from "./ui";
+import { findRecipe, findSuggestion, rememberSuggestions } from "./recipes";
+import { suggestRecipes } from "./llm";
 
 // ── Helpers: every reply goes through these ────────────────────────────────
 
-// Validate a batch of A2UI messages, then stream them as SSE, one frame each.
+// 4.5 — Validate a batch, then write it to an OPEN stream, one SSE frame per
+// message. Takes the stream (not the request), so one response can send
+// several batches with slow work in between. Returns false if the batch was
+// invalid (an error frame was sent instead).
+async function sendValidated(
+  stream: SSEStreamingApi,
+  messages: AgentToRendererMessage[],
+): Promise<boolean> {
+  // 2.4 — Check the whole batch the way a renderer would, BEFORE sending
+  // anything. Unknown component, missing root, dangling child id → throws.
+  try {
+    validatePayload([basicCatalog], messages);
+  } catch (err) {
+    console.error("invalid A2UI:", err);
+    await stream.writeSSE({ event: "error", data: JSON.stringify({ message: String(err) }) });
+    return false;
+  }
+  for (const message of messages) {
+    await stream.writeSSE({ data: JSON.stringify(message) });
+  }
+  return true;
+}
+
+// A whole response that is just one validated batch.
 function replyWithMessages(c: Context, messages: AgentToRendererMessage[]) {
   return streamSSE(c, async (stream) => {
-    // 2.4 — Check the whole batch the way a renderer would, BEFORE sending
-    // anything. Unknown component, missing root, dangling child id → throws.
-    try {
-      validatePayload([basicCatalog], messages);
-    } catch (err) {
-      console.error("invalid A2UI:", err);
-      await stream.writeSSE({ event: "error", data: JSON.stringify({ message: String(err) }) });
-      return;
-    }
-
-    // 2.5 — One SSE frame per A2UI message. The pause makes the streaming
-    // visible: the surface is created, then filled, then gets its data.
-    for (const message of messages) {
-      await stream.writeSSE({ data: JSON.stringify(message) });
-      await stream.sleep(300);
-    }
+    await sendValidated(stream, messages);
   });
 }
 
@@ -58,7 +66,7 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 
 app.post("/api/agent", async (c) => {
   // The body is one of two shapes (a missing or broken body becomes {}):
-  //   { prompt: "hello" }                              ← text from the user
+  //   { prompt: "quick dinner" }                       ← text from the user
   //   { message: { version: "1.0", action: {...} } }   ← a click in the UI
   const body = await c.req.json().catch(() => ({}));
   console.log("request:", body);
@@ -90,7 +98,17 @@ app.post("/api/agent", async (c) => {
       case "open_recipe": {
         // 3.3 — Look up the recipe the button was about.
         const detail = findRecipe(context.recipeId);
-        if (!detail) return replyWithError(c, `Unknown recipe: ${String(context.recipeId)}`);
+        if (!detail) {
+          // A recipe the model suggested: we know WHICH dish it is, but have
+          // no details for it yet — Step 5 will ask the model for them.
+          const suggestion = findSuggestion(context.recipeId);
+          return replyWithError(
+            c,
+            suggestion
+              ? `No details for "${suggestion.title}" yet (Step 5).`
+              : `Unknown recipe: ${String(context.recipeId)}`,
+          );
+        }
 
         // 3.6 — A surface id can only be created once until it's deleted, so
         // clicking "Show recipe" twice used to fail with "already exists".
@@ -121,8 +139,39 @@ app.post("/api/agent", async (c) => {
     }
   }
 
-  // ── A prompt → send the recipe card (Step 2) ────────────────────────────
-  return replyWithMessages(c, recipeCardMessages(sampleRecipe));
+  // ── 4.5 — A prompt → skeleton now, model, then data ──────────────────────
+  const query =
+    body && typeof body === "object" && "prompt" in body && typeof body.prompt === "string"
+      ? body.prompt.trim()
+      : "";
+  if (!query) return replyWithError(c, "Type what you'd like to cook.");
+
+  return streamSSE(c, async (stream) => {
+    // 1. The skeleton, immediately: the user sees "Thinking…" while the
+    //    model works. deleteSurface first, so a new prompt replaces the old
+    //    results (same trick as 3.6).
+    const ok = await sendValidated(stream, [
+      { version: "1.0", deleteSurface: { surfaceId: RESULTS_SURFACE } },
+      ...resultsMessages(query),
+    ]);
+    if (!ok) return;
+
+    // 2. The slow part (~10–15 s on CPU). The stream stays open meanwhile.
+    try {
+      const t0 = Date.now();
+      const recipes = await suggestRecipes(query);
+      console.log(`model: ${recipes.length} recipes in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      rememberSuggestions(recipes);
+
+      // 3. DATA ONLY — the List template draws one card per recipe.
+      await sendValidated(stream, resultsDataMessages(recipes));
+    } catch (err) {
+      // Don't leave "Thinking…" up forever: show the error in the status line.
+      console.error("model failed:", err);
+      const message = err instanceof Error ? err.message : String(err);
+      await sendValidated(stream, resultsErrorMessages(message));
+    }
+  });
 });
 
 serve({ fetch: app.fetch, port: 8000 }, (info) =>
