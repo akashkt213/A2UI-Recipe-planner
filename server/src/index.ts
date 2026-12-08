@@ -8,15 +8,46 @@ import {
   type AgentToRendererMessage,
 } from "@a2ui/web_core/v1_0";
 import {
-  recipeDetailMessages,
+  recipeDetailSkeleton,
+  recipeDetailDataMessages,
+  recipeDetailErrorMessages,
   detailSurfaceId,
   resultsMessages,
   resultsDataMessages,
   resultsErrorMessages,
   RESULTS_SURFACE,
+  type Recipe,
 } from "./ui";
-import { findRecipe, findSuggestion, rememberSuggestions } from "./recipes";
-import { suggestRecipes } from "./llm";
+import {
+  cacheRecipe,
+  findRecipe,
+  findSuggestion,
+  rememberSuggestions,
+  type RecipeDetail,
+} from "./recipes";
+import { recipeDetails, suggestRecipes } from "./llm";
+
+// 5.4 — Details being written right now, by recipe id. If "Show recipe" is
+// clicked again while the model is still writing, the second request waits
+// for the SAME model call instead of starting another 15–40 s one.
+const inFlight = new Map<string, Promise<RecipeDetail>>();
+
+function getRecipeDetails(recipe: Recipe): Promise<RecipeDetail> {
+  const cached = findRecipe(recipe.id);
+  if (cached) return Promise.resolve(cached); // written before → instant
+
+  let pending = inFlight.get(recipe.id);
+  if (!pending) {
+    pending = recipeDetails(recipe)
+      .then((detail) => {
+        cacheRecipe(detail);
+        return detail;
+      })
+      .finally(() => inFlight.delete(recipe.id));
+    inFlight.set(recipe.id, pending);
+  }
+  return pending;
+}
 
 // ── Helpers: every reply goes through these ────────────────────────────────
 
@@ -96,30 +127,35 @@ app.post("/api/agent", async (c) => {
     // ── 3.5 — Route by action name ─────────────────────────────────────────
     switch (name) {
       case "open_recipe": {
-        // 3.3 — Look up the recipe the button was about.
-        const detail = findRecipe(context.recipeId);
-        if (!detail) {
-          // A recipe the model suggested: we know WHICH dish it is, but have
-          // no details for it yet — Step 5 will ask the model for them.
-          const suggestion = findSuggestion(context.recipeId);
-          return replyWithError(
-            c,
-            suggestion
-              ? `No details for "${suggestion.title}" yet (Step 5).`
-              : `Unknown recipe: ${String(context.recipeId)}`,
-          );
-        }
+        // Which dish is it? The suggestion from Step 4 knows its title and
+        // summary — that's what the model needs to write the recipe.
+        const recipe = findSuggestion(context.recipeId);
+        if (!recipe) return replyWithError(c, `Unknown recipe: ${String(context.recipeId)}`);
 
-        // 3.6 — A surface id can only be created once until it's deleted, so
-        // clicking "Show recipe" twice used to fail with "already exists".
-        // Fix: delete first, then create, in the SAME batch. Deleting a
-        // surface that doesn't exist is a harmless no-op, so this is safe on
-        // the first click too. Result: each recipe opens at most once, and
-        // reopening refreshes it.
-        return replyWithMessages(c, [
-          { version: "1.0", deleteSurface: { surfaceId: detailSurfaceId(detail.id) } },
-          ...recipeDetailMessages(detail), // 3.4 — the detail surface itself
-        ]);
+        // 5.4 — Same shape as the prompt route: skeleton now, model, then data.
+        return streamSSE(c, async (stream) => {
+          // 1. Skeleton, immediately ("Writing the recipe…"). deleteSurface
+          //    first (3.6), so reopening a recipe replaces its panel.
+          const ok = await sendValidated(stream, [
+            { version: "1.0", deleteSurface: { surfaceId: detailSurfaceId(recipe.id) } },
+            ...recipeDetailSkeleton(recipe),
+          ]);
+          if (!ok) return;
+
+          // 2. The details: from the cache (instant), or the model (15–40 s).
+          try {
+            const t0 = Date.now();
+            const detail = await getRecipeDetails(recipe);
+            console.log(`details for "${recipe.title}" in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+
+            // 3. DATA ONLY — the List templates draw the ingredients and steps.
+            await sendValidated(stream, recipeDetailDataMessages(detail));
+          } catch (err) {
+            console.error("model failed:", err);
+            const message = err instanceof Error ? err.message : String(err);
+            await sendValidated(stream, recipeDetailErrorMessages(recipe.id, message));
+          }
+        });
       }
 
       case "close_recipe": {

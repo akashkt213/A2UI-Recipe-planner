@@ -1,7 +1,8 @@
 import { Ollama } from "ollama";
 import { z } from "zod";
-import { Suggestions } from "./schemas";
+import { Suggestions, RecipeDetails } from "./schemas";
 import type { Recipe } from "./ui";
+import type { RecipeDetail } from "./recipes";
 
 // One client, created once and reused for every request.
 const ollama = new Ollama({ host: "http://127.0.0.1:11434" });
@@ -66,4 +67,55 @@ export async function suggestRecipes(query: string): Promise<Recipe[]> {
     time: s.minutes > 0 ? `${s.minutes} min` : "time varies",
     summary: s.summary,
   }));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// STEP 5.2 — The details (ingredients + steps) of ONE suggested dish.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const DETAILS_FORMAT = z.toJSONSchema(RecipeDetails);
+
+const DETAILS_SYSTEM = [
+  "You write short, practical home-cooking recipes as JSON.",
+  "ingredients: 4 to 10 items, each one ingredient with its quantity.",
+  "steps: 3 to 6 short instructions in cooking order. No numbering, no Markdown.",
+  "Keep it simple enough for a home kitchen.",
+].join("\n");
+
+export async function recipeDetails(recipe: Recipe): Promise<RecipeDetail> {
+  const res = await ollama.chat({
+    model: "qwen3:4b-instruct",
+    stream: false,
+    format: DETAILS_FORMAT,
+    // Details are longer than suggestions, so a higher cap than 400.
+    options: { temperature: 0, num_predict: 700 },
+    messages: [
+      { role: "system", content: DETAILS_SYSTEM },
+      // Give the model the dish we suggested earlier, so it writes THAT
+      // recipe and not a different one with a similar name.
+      { role: "user", content: `${recipe.title}: ${recipe.summary}` },
+    ],
+  });
+
+  let json: unknown;
+  try {
+    json = JSON.parse(res.message.content);
+  } catch {
+    throw new Error("The model returned incomplete JSON. Try again.");
+  }
+
+  const parsed = RecipeDetails.safeParse(json);
+  if (!parsed.success) {
+    throw new Error(`The model's answer didn't match the schema: ${parsed.error.message}`);
+  }
+
+  // Keep the id and title from the suggestion (the server's source of truth);
+  // take only the new parts from the model.
+  return {
+    id: recipe.id,
+    title: recipe.title,
+    servings: parsed.data.servings,
+    ingredients: parsed.data.ingredients,
+    steps: parsed.data.steps.map((s) => s.replace(/^\s*\d+[.)]\s*/, "")), // strip "1. " if it numbered anyway
+  };
 }
