@@ -15,6 +15,7 @@ import {
   resultsMessages,
   resultsDataMessages,
   resultsErrorMessages,
+  resultsStatusMessages,
   RESULTS_SURFACE,
   type Recipe,
 } from "./ui";
@@ -25,7 +26,8 @@ import {
   rememberSuggestions,
   type RecipeDetail,
 } from "./recipes";
-import { recipeDetails, suggestRecipes } from "./llm";
+import { designLayout, LayoutError, recipeDetails, suggestRecipes, warmUpLayoutModel } from "./llm";
+import { adoptModelLayout } from "./layout";
 
 // 5.4 — Details being written right now, by recipe id. If "Show recipe" is
 // clicked again while the model is still writing, the second request waits
@@ -182,6 +184,14 @@ app.post("/api/agent", async (c) => {
       : "";
   if (!query) return replyWithError(c, "Type what you'd like to cook.");
 
+  // 6.5 — Optional: { layout: "model", layoutRequest: "compact list…" }
+  // asks the model to ALSO design the layout, after the normal flow.
+  const useModelLayout = "layout" in body && body.layout === "model";
+  const layoutRequest =
+    "layoutRequest" in body && typeof body.layoutRequest === "string" && body.layoutRequest.trim()
+      ? body.layoutRequest.trim()
+      : "simple cards, one per recipe";
+
   return streamSSE(c, async (stream) => {
     // 1. The skeleton, immediately: the user sees "Thinking…" while the
     //    model works. deleteSurface first, so a new prompt replaces the old
@@ -193,9 +203,10 @@ app.post("/api/agent", async (c) => {
     if (!ok) return;
 
     // 2. The slow part (~10–15 s on CPU). The stream stays open meanwhile.
+    let recipes: Recipe[];
     try {
       const t0 = Date.now();
-      const recipes = await suggestRecipes(query);
+      recipes = await suggestRecipes(query);
       console.log(`model: ${recipes.length} recipes in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
       rememberSuggestions(recipes);
 
@@ -206,10 +217,47 @@ app.post("/api/agent", async (c) => {
       console.error("model failed:", err);
       const message = err instanceof Error ? err.message : String(err);
       await sendValidated(stream, resultsErrorMessages(message));
+      return;
+    }
+
+    if (!useModelLayout) return;
+
+    // ── 6.5 — The model's layout, as an UPGRADE ──────────────────────────
+    // The user already sees working cards (the server's layout). Now the
+    // model tries to design its own; only a valid, adopted layout replaces
+    // them. Anything else → the server's layout simply stays.
+    await sendValidated(stream, resultsStatusMessages("🎨 The model is designing a layout… (about a minute)"));
+    const t0 = Date.now();
+    try {
+      const result = await designLayout(layoutRequest); // 6.2: parse + validate + retry
+      const adopted = adoptModelLayout(result.messages, {
+        // 6.3: OUR surface id, OUR data, only allowed actions
+        query: `### Ideas for: ${query}`,
+        status: "",
+        recipes,
+      });
+      if (!(await sendValidated(stream, adopted))) throw new Error("rebuilt layout failed validation");
+      console.log(`model layout adopted: attempt ${result.attempts}, ${((Date.now() - t0) / 1000).toFixed(0)}s`);
+      await stream.writeSSE({
+        event: "layout",
+        data: JSON.stringify({ layout: "model", attempts: result.attempts, errors: result.errors }),
+      });
+    } catch (err) {
+      const errors = err instanceof LayoutError ? err.errors : [err instanceof Error ? err.message : String(err)];
+      console.warn(`model layout failed after ${((Date.now() - t0) / 1000).toFixed(0)}s; keeping the server layout`);
+      await sendValidated(stream, resultsStatusMessages("⚠️ The model's layout didn't validate — showing the default layout."));
+      await stream.writeSSE({ event: "layout", data: JSON.stringify({ layout: "server", errors }) });
     }
   });
 });
 
-serve({ fetch: app.fetch, port: 8000 }, (info) =>
-  console.log(`listening on http://localhost:${info.port}`),
-);
+serve({ fetch: app.fetch, port: 8000 }, (info) => {
+  console.log(`listening on http://localhost:${info.port}`);
+
+  // 6.4 — Warm the layout prompt in the background (~3 min on first start).
+  // Not awaited: the server answers requests meanwhile.
+  console.log("warming up the layout prompt…");
+  warmUpLayoutModel()
+    .then((secs) => console.log(`layout prompt warm (${secs.toFixed(0)}s)`))
+    .catch((err) => console.warn("warm-up failed (is Ollama running?):", err.message));
+});

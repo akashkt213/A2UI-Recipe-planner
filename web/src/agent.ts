@@ -14,6 +14,18 @@
 
 import {processor} from './a2ui';
 
+// 6.6 — Sent by the server after a "model layout" request:
+//   {layout: "model", attempts: 2, errors: [...]}  → the model's layout is shown
+//   {layout: "server", errors: [...]}              → it failed; server layout kept
+export type LayoutEvent = {layout: 'model' | 'server'; attempts?: number; errors: string[]};
+
+type LayoutListener = (event: LayoutEvent) => void;
+const layoutListeners = new Set<LayoutListener>();
+export function onLayout(listener: LayoutListener) {
+  layoutListeners.add(listener);
+  return () => layoutListeners.delete(listener);
+}
+
 export async function sendToAgent(body: unknown): Promise<void> {
   // Relative URL → goes through the Vite proxy to http://127.0.0.1:8000 (no CORS).
   const res = await fetch('/api/agent', {
@@ -54,6 +66,21 @@ function handleFrame(frame: string) {
 
   if (event === 'error') {
     console.error('agent error:', payload.message);
+    return;
+  }
+
+  // 6.5/6.6 — Who designed the results layout. Not A2UI: app info for the
+  // side panel, delivered to whoever subscribed with onLayout().
+  if (event === 'layout') {
+    console.info('layout:', payload);
+    layoutListeners.forEach(l => l(payload as LayoutEvent));
+    return;
+  }
+
+  // Only default ("message") frames are A2UI. Never feed an unknown event
+  // type to the processor — it isn't an A2UI message.
+  if (event !== 'message') {
+    console.warn(`ignoring unknown SSE event "${event}":`, payload);
     return;
   }
 

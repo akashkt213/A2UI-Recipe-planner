@@ -244,3 +244,8 @@ export function resultsErrorMessages(message: string): AgentToRendererMessage[] 
     },
   ];
 }
+
+// STEP 6.5 — Any status text on the results surface (data only).
+export function resultsStatusMessages(text: string): AgentToRendererMessage[] {
+  return [{ version: "1.0", updateDataModel: { surfaceId: RESULTS_SURFACE, path: "/status", value: text } }];
+}
